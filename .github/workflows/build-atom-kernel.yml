@@ -31,6 +31,7 @@ jobs:
   build:
     name: Build atom Kernel (MIUI 13 / 4.14)
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -53,14 +54,17 @@ jobs:
           swap-size-gb: 10
 
       - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           echo "BUILD_TIME=$(TZ=Asia/Shanghai date '+%Y%m%d-%H%M')" >> "$GITHUB_ENV"
-          sudo apt-get update
-          sudo apt-get install -y \
-            curl llvm lld wget git ccache automake flex bison gperf \
-            build-essential zip zlib1g-dev g++-multilib libxml2-utils bc \
-            libc6-dev-i386 lib32ncurses5-dev libx11-dev lib32z-dev \
-            device-tree-compiler kmod python3 dwarves patch
+          sudo apt-get update -qq
+          sudo -E apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-confold" \
+            bc bison build-essential ccache curl device-tree-compiler dwarves \
+            flex git kmod libelf-dev libssl-dev libxml2-utils patch python3 \
+            wget zip zlib1g-dev
 
       - name: Download stock-matched toolchain (AOSP Clang 11.0.1 r383902 + GCC 4.9)
         run: |
