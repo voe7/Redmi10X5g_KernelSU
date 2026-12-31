@@ -1,0 +1,94 @@
+diff -ruN a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c	2026-12-31 22:30:39
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c	2026-12-31 22:38:59
+@@ -947,29 +947,6 @@
+ 		cmdq_pkt_write(handle, comp->cmdq_base,
+ 			       comp->regs_pa + DISP_REG_OVL_RDMA_CTRL(idx), 0,
+ 			       ~0);
+-		/* A12 (reverse engineered mtk_ovl_layer_off): clear the
+-		 * per-layer control bits in OVL_CON_EXT(0x2d8) and
+-		 * OVL_CON_EXT2(0x2dc). Without this a disabled layer keeps
+-		 * its OVL_CON config and stays "on but dead" - RDMA gets no
+-		 * data, DSI never completes a frame (wfe(57) stalls) and the
+-		 * panel-off commands time out. Each layer owns a 4-bit group
+-		 * at bit(4*n).
+-		 */
+-		{
+-			u32 sh = (idx & 0x3f) << 2;
+-			u32 msk = 1u << (sh & 0x1f) |
+-				  1u << ((sh | 1) & 0x1f) |
+-				  1u << (((sh | 1) & 0x1f) | 2);
+-
+-			cmdq_pkt_write(handle, comp->cmdq_base,
+-				       comp->regs_pa + 0x2d8, 0, msk);
+-			cmdq_pkt_write(handle, comp->cmdq_base,
+-				       comp->regs_pa + 0x2dc, 0,
+-				       3u << ((sh | 3) & 0x1f) |
+-				       3u << (sh & 0x1f));
+-			cmdq_pkt_write(handle, comp->cmdq_base,
+-				       comp->regs_pa + 0x2d8, 0, msk);
+-		}
+ 	}
+ }
+ 
+diff -ruN a/drivers/gpu/drm/mediatek/mtk_drm_crtc.c b/drivers/gpu/drm/mediatek/mtk_drm_crtc.c
+--- a/drivers/gpu/drm/mediatek/mtk_drm_crtc.c	2026-12-31 22:30:37
++++ b/drivers/gpu/drm/mediatek/mtk_drm_crtc.c	2026-12-31 22:38:59
+@@ -5676,18 +5676,12 @@
+ 		mtk_crtc_pkt_create(&cmdq_handle, crtc,
+ 			mtk_crtc->gce_obj.client[CLIENT_CFG]);
+ 
+-	/* A12 (mtk_crtc_gce_commit_begin calls mtk_crtc_wait_frame_done,
+-	 * which for the DSI0 path in trigger mode appends
+-	 * wait_no_clear(STREAM_EOF)): wait for the trig loop to finish the
+-	 * previous frame. STREAM_EOF is a level flag - the loop sets it at
+-	 * the end of every frame and only the loop's own clear(641) (or
+-	 * crtc_stop's wfe) drops it, so this check passes instantly unless
+-	 * the loop is mid-frame; that is the commit backpressure. A set()
+-	 * here (old code) skipped the sync entirely and a wfe() would have
+-	 * deadlocked the old loop which parked on wfe(57) with EOF stale.
++	/* Match stock MIUI 13 (atom): use mtk_crtc_wait_frame_done() so video-mode
++	 * panels sync commits on EVENT_VDO_EOF instead of EVENT_STREAM_EOF (which
++	 * stays high across active scanout in video mode and causes mid-frame OVL
++	 * tearing/stripes), while CMD-mode panels still wait_no_clear(STREAM_EOF).
+ 	 */
+-	cmdq_pkt_wait_no_clear(cmdq_handle,
+-		mtk_crtc->gce_obj.event[EVENT_STREAM_EOF]);
++	mtk_crtc_wait_frame_done(mtk_crtc, cmdq_handle, DDP_FIRST_PATH, 0);
+ 
+ 	if (mtk_crtc->sec_on) {
+ 	#if defined(CONFIG_MTK_SEC_VIDEO_PATH_SUPPORT)
+@@ -5926,7 +5920,9 @@
+ 	 * the OVLs without valid layers -> no FRAME_DONE -> wfe(57)
+ 	 * stall -> display freeze.
+ 	 */
+-	if (plane_state->comp_state.comp_id == 0) {
++	if (plane_state->comp_state.comp_id == 0 &&
++	    (plane_state->pending.enable ||
++	     (state->prop_val[CRTC_PROP_USER_SCEN] & USER_SCEN_BLANK))) {
+ 		struct mtk_ddp_comp *ovl2l =
+ 			priv->ddp_comp[DDP_COMPONENT_OVL0_2L];
+ 		int lnr = ovl2l ? mtk_ovl_layer_num(ovl2l) : 2;
+@@ -5984,16 +5980,12 @@
+ #else
+ 		mtk_wb_atomic_commit(mtk_crtc);
+ #endif
+-	} else {
+-	/* A12 gates this path on USER_SCEN_BLANK, but with plane_state->crtc
+-	 * now set unconditionally (see above) mtk_plane_atomic_disable
+-	 * actually reaches this code on every page switch / layer teardown.
+-	 * Skipping the layer_off here leaves the OVL layer enabled with a
+-	 * stale address, while the fence handling below signals the release
+-	 * fence and SF frees the buffer - the HW then reads the freed
+-	 * buffer -> iommu fault + continuous OVL0_2L/OVL1_2L underflow.
+-	 * So unconditionally layer_off a disabled layer (layer_config with
+-	 * enable=0 performs mtk_ovl_layer_off, same as the blanking path).
++	} else if (state->prop_val[CRTC_PROP_USER_SCEN] &
++		USER_SCEN_BLANK) {
++	/* Match stock MIUI 13: only disable layers here during USER_SCEN_BLANK.
++	 * Normal plane teardown is already handled in mtk_crtc_get_plane_comp_state();
++	 * unconditionally disabling here with a fallback comp_id turns off active
++	 * OVL layers assigned to other planes in the same commit.
+ 	 */
+ 
+ 		if (mtk_crtc->is_dual_pipe) {
