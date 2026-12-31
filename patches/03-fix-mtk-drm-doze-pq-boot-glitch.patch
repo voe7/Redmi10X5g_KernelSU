@@ -1,0 +1,114 @@
+From: voe7 <voe7@users.noreply.github.com>
+Subject: [PATCH] drm/mediatek: match stock mtk_atomit_doze_update_pq guards to fix boot AAL glitch and DEVAPC violation
+
+Upstream commit 051d7df8f added mtk_atomit_doze_update_pq() with an inverted
+guard (`if (!doze_changed && doze_active) return;`) and omitted the
+stage (`is_finish`) and `old_active` checks present in stock MIUI 13.0.8.0
+(`stock_Image` @ 0xffffff800880e5dc).
+
+Combined with commit 1a9f49818 (which unconditionally writes DISP_AAL_CFG |= 0x6
+when `val == 0`), every normal atomic commit during boot and desktop rendering
+(`doze_changed == 0 && doze_active == 0`) flushed two synchronous CMDQ packets
+writing 0x6 to 0x1400b020 (DISP_AAL_CFG) — once before CRTC enable (triggering
+`[DEVAPC]: Violation - master: GCE_M slave: MMSYS_DISP vio_addr: 0x1400b020`)
+and before AALMain uploaded the AAL/DRE LUT (causing a ~1s pre-desktop screen
+glitch).
+
+Restore the exact stock guard logic verified from stock MIUI 13.0.8.0 Image:
+- Skip immediately whenever `doze_changed` is false (normal commits).
+- Skip when CRTC is inactive unless leaving doze to suspend.
+- Entering doze (`doze_active != 0`): require `old_active != 0`, `val = 1`.
+- Leaving doze (`doze_active == 0`): only run in matching phase
+  (`crtc->state->active == is_finish`), `val = 0`.
+- Only invoke for primary connector index `i == 0` as in stock.
+
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -652,10 +652,12 @@
+  * a synchronous packet here; the register effect is the same.
+  */
+ static void mtk_atomit_doze_update_pq(struct drm_crtc *crtc,
+-				      unsigned int doze_changed)
++				      bool is_finish,
++				      bool old_active)
+ {
+ 	struct mtk_crtc_state *mtk_state = to_mtk_crtc_state(crtc->state);
+ 	unsigned int doze_active = mtk_state->prop_val[CRTC_PROP_DOZE_ACTIVE];
++	bool doze_changed = mtk_state->doze_changed;
+ 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
+ 	struct mtk_crtc_ddp_ctx *ddp_ctx;
+ 	struct mtk_ddp_comp *comp;
+@@ -663,16 +665,35 @@
+ 	unsigned int i, j;
+ 	int val;
+ 
+-	/* stock: doze flag unchanged and still in AOD -> nothing to do */
+-	if (!doze_changed && doze_active)
++	if (!crtc->state->active) {
++		if (!doze_changed || doze_active) {
++			DDPINFO("%s: crtc is not active\n", __func__);
++			return;
++		}
++		DDPINFO("%s: doze switch to suspend, need enable pq first\n",
++			__func__);
++	}
++
++	if (!doze_changed) {
++		DDPINFO("%s: doze not change, skip update pq\n", __func__);
+ 		return;
++	}
+ 
+-	val = doze_active ? 1 : 0;
++	if (doze_active) {
++		if (!old_active)
++			return;
++		val = 1;
++	} else {
++		if (crtc->state->active != is_finish)
++			return;
++		val = 0;
++	}
+ 
+ 	ddp_ctx = &mtk_crtc->ddp_ctx[mtk_crtc->ddp_mode];
+ 
+-	DDPINFO("%s crtc%d doze_active:%d doze_changed:%d val:%d\n",
+-		__func__, drm_crtc_index(crtc), doze_active, doze_changed, val);
++	DDPINFO("%s crtc%d active:%d old_active:%d stage:%d doze_active:%d val:%d\n",
++		__func__, drm_crtc_index(crtc), crtc->state->active,
++		old_active, is_finish, doze_active, val);
+ 
+ 	mtk_crtc_pkt_create(&handle, &mtk_crtc->base,
+ 		mtk_crtc->gce_obj.client[CLIENT_CFG]);
+@@ -712,9 +733,14 @@
+ 			continue;
+ 		}
+ 
+-		mtk_atomit_doze_update_pq(crtc,
+-			to_mtk_crtc_state(crtc->state)->doze_changed);
++		if (i == 0) {
++			struct drm_crtc_state *old_crtc_state =
++				drm_atomic_get_old_crtc_state(old_state, crtc);
+ 
++			mtk_atomit_doze_update_pq(crtc, false,
++				old_crtc_state ? old_crtc_state->active : false);
++		}
++
+ 		mtk_atomic_doze_update_dsi_state(dev, crtc, 1);
+ 
+ 		mtk_atomic_force_doze_switch(dev, old_state, connector, crtc);
+@@ -741,8 +767,13 @@
+ 
+ 		mtk_atomic_doze_update_dsi_state(dev, crtc, 0);
+ 
+-		mtk_atomit_doze_update_pq(crtc,
+-			to_mtk_crtc_state(crtc->state)->doze_changed);
++		if (i == 0) {
++			struct drm_crtc_state *old_crtc_state =
++				drm_atomic_get_old_crtc_state(old_state, crtc);
++
++			mtk_atomit_doze_update_pq(crtc, true,
++				old_crtc_state ? old_crtc_state->active : false);
++		}
+ 	}
+ 
+ }

@@ -1,19 +1,28 @@
 #!/system/bin/sh
-# 开机后确保 /data/app 中残留的预装更新版冗余组件保持禁用状态
+# 幂等冻结清单中的所有上层冗余包（零 OverlayFS，已禁用的包自动跳过）
+
+MODDIR="${0%/*}"
 
 until [ "$(getprop sys.boot_completed)" = "1" ]; do
     sleep 2
 done
 sleep 5
 
-DISABLE_PKGS="
-com.miui.analytics
-com.miui.vpnsdkmanager
-com.google.android.marvin.talkback
+NL="
 "
+DISABLED_NOW="${NL}$(pm list packages -d --user 0 2>/dev/null | tr -d '\r')${NL}"
+INSTALLED_NOW="${NL}$(pm list packages --user 0 2>/dev/null | tr -d '\r')${NL}"
 
-for pkg in $DISABLE_PKGS; do
-    if pm path "$pkg" >/dev/null 2>&1; then
-        pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
-    fi
-done
+while IFS= read -r pkg; do
+    case "$pkg" in
+        ""|\#*) continue ;;
+    esac
+    case "$DISABLED_NOW" in
+        *"${NL}package:${pkg}${NL}"*) continue ;;
+    esac
+    case "$INSTALLED_NOW" in
+        *"${NL}package:${pkg}${NL}"*)
+            pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+            ;;
+    esac
+done < "$MODDIR/packages.list"

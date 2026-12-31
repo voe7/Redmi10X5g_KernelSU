@@ -1,0 +1,74 @@
+# MIUI 13 (atom / V13.0.8.0.SJHCNXM) 安全冻结清单（共 58 个）
+# 严格排除 RtMiCloudSDK / CloudService / MIUIYellowPage / XMSF / MiuiDaemon / FindDevice / SecurityCenter / GMS / EngineerMode 等核心或共享库依赖
+
+# 广告与商业推广
+com.miui.systemAdSolution
+com.miui.analytics
+com.xiaomi.ab
+com.miui.vipservice
+com.miui.hybrid
+com.miui.hybrid.accessory
+com.miui.personalassistant
+com.android.quicksearchbox
+com.xiaomi.market
+com.xiaomi.gamecenter.sdk.service
+
+# 调试日志与遥测
+com.miui.bugreport
+com.bsp.catchlog
+com.miui.catcherpatch
+com.debug.loggerui
+com.mediatek.gnssdebugreport
+com.mediatek.mdmconfig
+com.mediatek.mdmlsample
+com.android.traceur
+
+# 小爱语音与 AI 视觉
+com.miui.voiceassist
+com.miui.voicetrigger
+com.mediatek.voicecommand
+com.mediatek.voiceunlock
+com.xiaomi.aiasst.service
+com.xiaomi.aiasst.vision
+
+# 影音娱乐与支付
+com.miui.video
+com.miui.player
+com.mipay.wallet
+com.xiaomi.payment
+com.miui.miservice
+com.xiaomi.joyose
+
+# 跨屏互联、传送门、翻译与悬浮球
+com.miui.mishare.connectivity
+com.xiaomi.mi_connect_service
+com.milink.service
+com.miui.mirror
+com.xiaomi.barrage
+com.miui.contentcatcher
+com.miui.contentextension
+com.miui.translationservice
+com.miui.translation.kingsoft
+com.miui.translation.xmcloud
+com.miui.phrase
+com.miui.touchassistant
+com.xiaomi.macro
+
+# 息屏显示、屏保、动态壁纸、FM 与打印
+com.miui.aod
+com.android.wallpaper.livepicker
+com.android.dreams.basic
+com.android.dreams.phototable
+com.android.protips
+com.miui.fmservice
+com.android.printspooler
+com.android.bips
+com.google.android.printservice.recommendation
+com.android.bluetoothmidiservice
+
+# 通信冗余、更新与无障碍预装
+com.xiaomi.mircs
+com.miui.vsimcore
+com.android.updater
+com.miui.vpnsdkmanager
+com.google.android.marvin.talkback

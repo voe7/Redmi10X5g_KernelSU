@@ -1,12 +1,11 @@
 #!/system/bin/sh
-# 卸载模块时自动恢复被 pm disable-user 禁用的包，保证 100% 无损可逆
+# 卸载模块时自动恢复清单内所有被禁用的包，保证 100% 无损可逆
 
-RESTORE_PKGS="
-com.miui.analytics
-com.miui.vpnsdkmanager
-com.google.android.marvin.talkback
-"
+MODDIR="${0%/*}"
 
-for pkg in $RESTORE_PKGS; do
+while IFS= read -r pkg; do
+    case "$pkg" in
+        ""|\#*) continue ;;
+    esac
     pm enable "$pkg" >/dev/null 2>&1 || true
-done
+done < "$MODDIR/packages.list"
