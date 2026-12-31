@@ -1,0 +1,80 @@
+diff -ruN a/drivers/gpu/drm/mediatek/mtk_drm_crtc.c b/drivers/gpu/drm/mediatek/mtk_drm_crtc.c
+--- a/drivers/gpu/drm/mediatek/mtk_drm_crtc.c	2026-12-31 23:10:22
++++ b/drivers/gpu/drm/mediatek/mtk_drm_crtc.c	2026-12-31 23:10:22
+@@ -2479,6 +2479,35 @@
+ 					cmdq_handle);
+ #endif
+ 			}
++			/* Clear all leftover LK/fbdev OVL layers on the first HWC
++			 * commit (e.g. OVL0 L0 still scanning fbmem while HWC puts
++			 * BootAnimation on OVL0_2L L0) before fbmem is freed at
++			 * lye_idx == 2, preventing white flash + striped garbage.
++			 */
++			if (index == 0) {
++				static bool lk_layers_cleared;
++
++				if (!lk_layers_cleared) {
++					struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
++					struct mtk_ddp_comp *comp;
++					int ci, cj, l, lnr;
++
++					for_each_comp_in_cur_crtc_path(comp, mtk_crtc, ci, cj) {
++						if (comp->id == DDP_COMPONENT_OVL0 ||
++						    comp->id == DDP_COMPONENT_OVL0_2L ||
++						    comp->id == DDP_COMPONENT_OVL1 ||
++						    comp->id == DDP_COMPONENT_OVL1_2L ||
++						    comp->id == DDP_COMPONENT_OVL2_2L ||
++						    comp->id == DDP_COMPONENT_OVL3_2L) {
++							lnr = mtk_ovl_layer_num(comp);
++							for (l = 0; l < lnr; l++)
++								mtk_ddp_comp_layer_off(comp, l,
++									LYE_NORMAL, cmdq_handle);
++						}
++					}
++					lk_layers_cleared = true;
++				}
++			}
+ 			mtk_crtc_get_plane_comp_state(crtc, cmdq_handle);
+ 			mtk_crtc_atmoic_ddp_config(crtc, lyeblob_ids,
+ 						   cmdq_handle);
+@@ -5299,18 +5328,17 @@
+ 			     mtk_crtc->gce_obj.event[EVENT_VDO_EOF]);
+ 	mtk_crtc_wait_frame_done(mtk_crtc, cmdq_handle, DDP_FIRST_PATH, 0);
+ 
+-	/*1. Keep the LK logo layers (A12 mtk_crtc_first_enable_ddp_config
+-	 * has no all_layer_off - reversed from kernel.elf @0x-7ff77a9128).
+-	 * The old code turned every layer + its layer RDMA off here, so the
+-	 * first set(STREAM_DIRTY) (enable's "set dirty for cmd mode" or the
+-	 * backlight's check_trigger) woke the trig loop into an EMPTY
+-	 * trigger: no layer RDMA -> OVL produced nothing -> DSI waited for
+-	 * data forever -> FRAME_DONE(57) never fired -> loop deadlocked ->
+-	 * screen stuck on the LK splash (the "second logo never shows"
+-	 * bug). A12 keeps the LK layers (addresses are re-pointed at the
+-	 * DRM fbdev mva right below), so an early trigger still has a data
+-	 * path and 57 fires; the first SF commit then takes the layers over.
++	/*1. Match stock MIUI 13 (atom) in video mode: keep only LK layer 0
++	 * and disable any secondary LK/ext OVL layers. Keep CMD-mode behavior
++	 * unchanged for cezanne.
+ 	 */
++	if (!mtk_crtc_is_frame_trigger_mode(crtc)) {
++		int keep_first_layer = true;
++
++		for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j)
++			mtk_ddp_comp_io_cmd(comp, cmdq_handle,
++				OVL_ALL_LAYER_OFF, &keep_first_layer);
++	}
+ /*2. Load Round Corner */
+ #ifdef CONFIG_MTK_ROUND_CORNER_SUPPORT
+ 	mtk_crtc_load_round_corner_pattern(&mtk_crtc->base, cmdq_handle);
+diff -ruN a/drivers/gpu/drm/mediatek/mtk_drm_fbdev.c b/drivers/gpu/drm/mediatek/mtk_drm_fbdev.c
+--- a/drivers/gpu/drm/mediatek/mtk_drm_fbdev.c	2026-12-31 22:59:49
++++ b/drivers/gpu/drm/mediatek/mtk_drm_fbdev.c	2026-12-31 23:10:22
+@@ -324,7 +324,7 @@
+ 	va_end = (unsigned long)__va(fb_base + (unsigned long)vramsize);
+ 	if (va_start)
+ 		free_reserved_area((void *)va_start,
+-				   (void *)va_end, 0xff, "fbmem");
++				   (void *)va_end, -1, "fbmem");
+ 	else
+ 		DDPINFO("%s:va invalid\n", __func__);
+ 
