@@ -137,6 +137,11 @@ jobs:
           for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
             echo "=== Applying local patch: $(basename "$p") ==="
             patch -p1 --forward --fuzz=3 < "$p"
+            # 清除已被本地补丁修复文件的旧 .rej/.orig
+            while IFS= read -r patched_file; do
+              patched_file="${patched_file#b/}"
+              rm -f "${patched_file}.rej" "${patched_file}.orig"
+            done < <(awk '/^\+\+\+ /{print $2}' "$p")
           done
           shopt -u nullglob
 
