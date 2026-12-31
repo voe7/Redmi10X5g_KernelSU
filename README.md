@@ -55,18 +55,24 @@ python3 scripts/repack_boot.py \
 ### Fastboot 刷入
 ```bash
 adb reboot bootloader
-fastboot flash boot out/atom_sukisu_boot.img
+# 注：platform-tools 37+ 若提示 fetch super unknown command，可加 --disable-super-optimization 或改用 r34.0.5
+fastboot --disable-super-optimization flash boot out/atom_sukisu_boot.img
 fastboot reboot
 ```
 
-### 刷入后验证与启用热点优化脚本
+### 刷入后验证、热点优化与 Systemless 无损精简
 ```bash
 # 验证内核、BBR、FQ_CODEL、TPROXY
 adb shell 'uname -a; cat /proc/sys/net/ipv4/tcp_congestion_control; cat /proc/sys/net/core/default_qdisc; zcat /proc/config.gz | grep -E "CONFIG_(KSU|KSU_SUSFS|TCP_CONG_BBR|NET_SCH_FQ|TPROXY|TTL)="'
 
 # 部署开机 5G 热点网络运行时优化脚本
-adb push scripts/hotspot_sysctl.sh /data/local/tmp/99_hotspot_net.sh
-adb shell 'su -c "cp /data/local/tmp/99_hotspot_net.sh /data/adb/service.d/99_hotspot_net.sh && chmod 755 /data/adb/service.d/99_hotspot_net.sh && rm /data/local/tmp/99_hotspot_net.sh"'
+adb push scripts/hotspot_sysctl.sh /data/local/tmp/hotspot_net_opt.sh
+adb shell 'su -c "cp /data/local/tmp/hotspot_net_opt.sh /data/adb/service.d/hotspot_net_opt.sh && chmod 755 /data/adb/service.d/hotspot_net_opt.sh && rm /data/local/tmp/hotspot_net_opt.sh"'
+
+# 打包并安装 5G 热点专机 Systemless 无损精简模块（需先在 SukiSU-Nova 安装 meta-overlayfs 元模块）
+(cd modules/atom-hotspot-debloat && zip -r9 ../../out/atom-hotspot-debloat-v1.0.0.zip .)
+adb push out/atom-hotspot-debloat-v1.0.0.zip /sdcard/Download/
+adb shell 'su -c "/data/adb/ksud module install /sdcard/Download/atom-hotspot-debloat-v1.0.0.zip"'
 ```
 
 ### 紧急回滚（10 秒救砖）
