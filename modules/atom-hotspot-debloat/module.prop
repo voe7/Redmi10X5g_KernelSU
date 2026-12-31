@@ -1,0 +1,6 @@
+id=atom_hotspot_debloat
+name=Redmi 10X 5G Hotspot Systemless Debloat
+version=v1.0.0
+versionCode=100
+author=voe7
+description=MIUI 13 (atom) 5G 热点专机无损精简模块：Systemless 屏蔽 63 个广告/遥测/小爱/快应用/互联/更新/云同步等冗余组件并禁用 3 个预装更新包，保留 5G 热点、MTK 工程模式、GMS 与防卡米核心组件，卸载即 100% 复原
