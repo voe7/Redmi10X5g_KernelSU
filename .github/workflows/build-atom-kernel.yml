@@ -8,12 +8,12 @@ on:
         type: string
         default: "SukiSU-Ultra"
       sukisu_branch:
-        description: "SukiSU-Nova 内核分支"
+        description: "SukiSU-Nova 内核分支 (4.14 需用 builtin-new)"
         type: choice
         options:
-          - builtin
           - builtin-new
-        default: builtin
+          - builtin
+        default: builtin-new
       enable_susfs:
         description: "是否集成 SUSFS (Non-GKI 4.14 补丁)"
         type: boolean
@@ -131,7 +131,12 @@ jobs:
           echo "=== Applying susfs_patch_to_4.14.patch ==="
           patch -p1 --forward --fuzz=3 < /tmp/nongki_patches/Patches/Patch/susfs_patch_to_4.14.patch || true
 
-          # 应用仓库本地自定义补丁（用于修正任何 4.14.357 偏移）
+          # 4.14.357 的 fs/proc/task_mmu.c 已拆分 smap_gather_stats / show_smap / show_smaps_rollup，
+          # 还原模糊匹配结果，改由 patches/02-fix-susfs-task-mmu.patch 精确打补丁
+          git checkout -- fs/proc/task_mmu.c
+          rm -f fs/proc/task_mmu.c.rej fs/proc/task_mmu.c.orig
+
+          # 应用仓库本地自定义补丁（用于修正 4.14.357 差异）
           shopt -s nullglob
           for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
             echo "=== Applying local patch: $(basename "$p") ==="
