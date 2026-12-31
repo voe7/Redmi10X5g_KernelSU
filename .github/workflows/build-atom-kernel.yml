@@ -1,0 +1,310 @@
+name: Build Redmi 10X 5G (atom) SukiSU-Nova Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "上游内核分支或 Commit (mt6873-dev/android_kernel_xiaomi_mt6875)"
+        type: string
+        default: "SukiSU-Ultra"
+      sukisu_branch:
+        description: "SukiSU-Nova 内核分支"
+        type: choice
+        options:
+          - builtin
+          - builtin-new
+        default: builtin
+      enable_susfs:
+        description: "是否集成 SUSFS (Non-GKI 4.14 补丁)"
+        type: boolean
+        default: true
+      strict_susfs_patch:
+        description: "SUSFS 补丁出现 .rej 冲突时立即中止并打包冲突文件"
+        type: boolean
+        default: true
+      enable_hotspot_tuning:
+        description: "是否启用 5G 热点网络特调 (BBR + FQ_CODEL + FQ + TTL + TPROXY)"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    name: Build atom Kernel (MIUI 13 / 4.14)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_HARDLINK: "true"
+      CI: "false"
+      UPSTREAM_REPO: "https://github.com/mt6873-dev/android_kernel_xiaomi_mt6875.git"
+      SUKISU_REPO: "https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+      NONGKI_PATCH_REPO: "https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git"
+      DEFCONFIG: "vendor/atom_user_defconfig"
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Set swap space (10G)
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 10
+
+      - name: Install build dependencies
+        run: |
+          echo "BUILD_TIME=$(TZ=Asia/Shanghai date '+%Y%m%d-%H%M')" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y \
+            curl llvm lld wget git ccache automake flex bison gperf \
+            build-essential zip zlib1g-dev g++-multilib libxml2-utils bc \
+            libc6-dev-i386 lib32ncurses5-dev libx11-dev lib32z-dev \
+            device-tree-compiler kmod python3 dwarves patch
+
+      - name: Download stock-matched toolchain (AOSP Clang 11.0.1 r383902 + GCC 4.9)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/toolchain/clang" \
+                   "$GITHUB_WORKSPACE/toolchain/gcc64" \
+                   "$GITHUB_WORKSPACE/toolchain/gcc32"
+
+          wget -nv --tries=3 --timeout=60 \
+            https://github.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-6443078/archive/refs/heads/10.0.tar.gz \
+            -O /tmp/clang.tar.gz
+          tar xzf /tmp/clang.tar.gz -C "$GITHUB_WORKSPACE/toolchain/clang" --strip-components=1
+          rm -f /tmp/clang.tar.gz
+
+          wget -nv --tries=3 --timeout=60 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9/archive/refs/heads/lineage-19.1.tar.gz \
+            -O /tmp/gcc64.tar.gz
+          tar xzf /tmp/gcc64.tar.gz -C "$GITHUB_WORKSPACE/toolchain/gcc64" --strip-components=1
+          rm -f /tmp/gcc64.tar.gz
+
+          wget -nv --tries=3 --timeout=60 \
+            https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9/archive/refs/heads/lineage-19.1.tar.gz \
+            -O /tmp/gcc32.tar.gz
+          tar xzf /tmp/gcc32.tar.gz -C "$GITHUB_WORKSPACE/toolchain/gcc32" --strip-components=1
+          rm -f /tmp/gcc32.tar.gz
+
+          "$GITHUB_WORKSPACE/toolchain/clang/bin/clang" --version | head -n 2
+          "$GITHUB_WORKSPACE/toolchain/gcc64/bin/aarch64-linux-android-gcc" --version | head -n 1
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: atom-mt6875-sukisu-ccache
+          max-size: 1G
+
+      - name: Clone upstream kernel source (atom / mt6875)
+        run: |
+          git clone --depth 1 -b "${{ inputs.kernel_ref }}" "$UPSTREAM_REPO" "$GITHUB_WORKSPACE/kernel"
+          cd "$GITHUB_WORKSPACE/kernel"
+          echo "KERNEL_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "KERNEL_SUBJECT=$(git log -1 --pretty=%s)" >> "$GITHUB_ENV"
+          git log -1 --oneline
+
+      - name: Integrate SukiSU-Nova (${{ inputs.sukisu_branch }})
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel"
+          git clone --depth 1 -b "${{ inputs.sukisu_branch }}" "$SUKISU_REPO" KernelSU
+          echo "SUKISU_COMMIT=$(git -C KernelSU rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+          ln -sf "../KernelSU/kernel" drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu$/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          echo "[+] SukiSU-Nova integrated successfully"
+
+      - name: Apply SUSFS 4.14 patches and inline hooks
+        if: ${{ inputs.enable_susfs }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b mainline "$NONGKI_PATCH_REPO" /tmp/nongki_patches
+          echo "SUSFS_PATCH_COMMIT=$(git -C /tmp/nongki_patches rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+          cd "$GITHUB_WORKSPACE/kernel"
+
+          echo "=== Applying susfs_patch_to_4.14.patch ==="
+          patch -p1 --forward --fuzz=3 < /tmp/nongki_patches/Patches/Patch/susfs_patch_to_4.14.patch || true
+
+          # 应用仓库本地自定义补丁（用于修正任何 4.14.357 偏移）
+          shopt -s nullglob
+          for p in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            echo "=== Applying local patch: $(basename "$p") ==="
+            patch -p1 --forward --fuzz=3 < "$p"
+          done
+          shopt -u nullglob
+
+          # 检查 .rej 冲突文件
+          mapfile -t REJ_FILES < <(find . -type f -name '*.rej' | sort)
+          if [ "${#REJ_FILES[@]}" -gt 0 ]; then
+            echo "::warning::Found ${#REJ_FILES[@]} SUSFS .rej conflict files!"
+            mkdir -p /tmp/susfs_rej
+            for rej in "${REJ_FILES[@]}"; do
+              echo "----- CONFLICT: $rej -----"
+              cat "$rej"
+              cp --parents "$rej" /tmp/susfs_rej/
+              orig="${rej%.rej}"
+              [ -f "$orig" ] && cp --parents "$orig" /tmp/susfs_rej/
+            done
+            tar -czf "$GITHUB_WORKSPACE/susfs-rej-files.tar.gz" -C /tmp/susfs_rej .
+            echo "HAS_SUSFS_REJ=true" >> "$GITHUB_ENV"
+            if [ "${{ inputs.strict_susfs_patch }}" = "true" ]; then
+              echo "::error::SUSFS patch had conflicts. Download susfs-rej-files.tar.gz artifact to inspect."
+              exit 1
+            fi
+            find . -type f \( -name '*.rej' -o -name '*.orig' \) -delete
+          else
+            echo "[+] susfs_patch_to_4.14.patch applied cleanly with 0 rejects!"
+          fi
+
+          echo "=== Running susfs_inline_hook_patches.sh ==="
+          bash /tmp/nongki_patches/Patches/susfs_inline_hook_patches.sh
+
+      - name: Upload SUSFS conflict files (on reject)
+        if: always() && env.HAS_SUSFS_REJ == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: susfs-rej-files-${{ env.BUILD_TIME }}
+          path: susfs-rej-files.tar.gz
+
+      - name: Configure kernel (defconfig + hotspot tuning + SUSFS)
+        run: |
+          set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc64/bin:$GITHUB_WORKSPACE/toolchain/gcc32/bin:$PATH"
+          cd "$GITHUB_WORKSPACE/kernel"
+
+          MAKE_ARGS=(
+            LLVM=1
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            O=out
+            ARCH=arm64
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-android-
+            CROSS_COMPILE_ARM32=arm-linux-androideabi-
+          )
+
+          make -j1 "${MAKE_ARGS[@]}" "$DEFCONFIG"
+
+          apply_fragment() {
+            local frag="$1"
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%%#*}"
+              line="$(echo "$line" | xargs)"
+              [ -z "$line" ] && continue
+              local key="${line%%=*}"
+              local val="${line#*=}"
+              case "$val" in
+                y) scripts/config --file out/.config --enable "$key" ;;
+                m) scripts/config --file out/.config --module "$key" ;;
+                n) scripts/config --file out/.config --disable "$key" ;;
+                \"*\")
+                  val="${val#\"}"
+                  val="${val%\"}"
+                  scripts/config --file out/.config --set-str "$key" "$val"
+                  ;;
+                *) scripts/config --file out/.config --set-val "$key" "$val" ;;
+              esac
+            done < "$frag"
+          }
+
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            echo "[+] Applying configs/susfs.fragment"
+            apply_fragment "$GITHUB_WORKSPACE/configs/susfs.fragment"
+          else
+            echo "[+] SUSFS disabled; enabling syscall table hook if available"
+            scripts/config --file out/.config --enable CONFIG_KSU
+            scripts/config --file out/.config --disable CONFIG_KPM
+            scripts/config --file out/.config --disable CONFIG_KSU_SUSFS
+            scripts/config --file out/.config --enable CONFIG_KSU_TAMPER_SYSCALL_TABLE
+          fi
+
+          if [ "${{ inputs.enable_hotspot_tuning }}" = "true" ]; then
+            echo "[+] Applying configs/hotspot_network.fragment"
+            # 取消原厂默认 BIC，确保 DEFAULT_BBR 生效
+            scripts/config --file out/.config --disable CONFIG_DEFAULT_BIC
+            scripts/config --file out/.config --disable CONFIG_DEFAULT_CUBIC
+            apply_fragment "$GITHUB_WORKSPACE/configs/hotspot_network.fragment"
+          fi
+
+          make -j1 "${MAKE_ARGS[@]}" olddefconfig
+
+          echo "=== Verifying key kernel config flags ==="
+          grep -E "^(CONFIG_KSU|CONFIG_KPM|CONFIG_TCP_CONG_BBR|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_FQ|CONFIG_DEFAULT_NET_SCH|CONFIG_NETFILTER_XT_TARGET_TPROXY|CONFIG_NETFILTER_XT_MATCH_SOCKET|CONFIG_IP_NF_TARGET_TTL|CONFIG_IP6_NF_TARGET_HL|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_MTK_COMBO_WIFI|CONFIG_LTO_|CONFIG_MODVERSIONS)=" out/.config || true
+
+          # 强校验必须生效的关键开关
+          for req in CONFIG_KSU=y CONFIG_WLAN_DRV_BUILD_IN=y CONFIG_NETFILTER_XT_TARGET_TPROXY=y; do
+            grep -qx "$req" out/.config || { echo "::error::Required config missing: $req"; exit 1; }
+          done
+          if [ "${{ inputs.enable_hotspot_tuning }}" = "true" ]; then
+            for req in CONFIG_TCP_CONG_BBR=y CONFIG_NET_SCH_FQ=y CONFIG_NET_SCH_FQ_CODEL=y CONFIG_IP_NF_TARGET_TTL=y; do
+              grep -qx "$req" out/.config || { echo "::error::Required hotspot config missing: $req"; exit 1; }
+            done
+          fi
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            grep -qx "CONFIG_KSU_SUSFS=y" out/.config || { echo "::error::Required SUSFS config missing: CONFIG_KSU_SUSFS=y"; exit 1; }
+          fi
+
+      - name: Build Image.gz
+        run: |
+          set -euo pipefail
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc64/bin:$GITHUB_WORKSPACE/toolchain/gcc32/bin:$PATH"
+          export KBUILD_BUILD_HOST="Github-Action"
+          export KBUILD_BUILD_USER="${{ github.actor }}"
+          cd "$GITHUB_WORKSPACE/kernel"
+
+          MAKE_ARGS=(
+            LLVM=1
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            O=out
+            ARCH=arm64
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-android-
+            CROSS_COMPILE_ARM32=arm-linux-androideabi-
+          )
+
+          # 先生成 security/selinux/flask.h，避免并发编译 KernelSU 时头文件竞态
+          make -j1 CC=clang "${MAKE_ARGS[@]}" security/selinux/
+          make -j"$(nproc --all)" CC="ccache clang" "${MAKE_ARGS[@]}" Image.gz
+
+          test -f out/arch/arm64/boot/Image.gz
+
+      - name: Prepare release artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/release"
+          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image.gz" "$GITHUB_WORKSPACE/release/Image.gz"
+          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/release/final.config"
+
+          {
+            echo "Build Time (CST): $BUILD_TIME"
+            echo "Device: Redmi 10X 5G (atom / mt6875)"
+            echo "Kernel Source: $UPSTREAM_REPO (${{ inputs.kernel_ref }} @ $KERNEL_COMMIT)"
+            echo "Kernel Commit Subject: $KERNEL_SUBJECT"
+            echo "SukiSU-Nova: $SUKISU_REPO (${{ inputs.sukisu_branch }} @ $SUKISU_COMMIT)"
+            echo "SUSFS Enabled: ${{ inputs.enable_susfs }} (patch commit: ${SUSFS_PATCH_COMMIT:-none})"
+            echo "Hotspot Network Tuning: ${{ inputs.enable_hotspot_tuning }}"
+            echo "KPM: disabled (unsupported on Linux 4.14)"
+            echo "Image.gz Size: $(stat -c%s "$GITHUB_WORKSPACE/release/Image.gz") bytes"
+            echo "Image.gz SHA256: $(sha256sum "$GITHUB_WORKSPACE/release/Image.gz" | awk '{print $1}')"
+          } > "$GITHUB_WORKSPACE/release/BUILD_INFO.txt"
+
+          cat "$GITHUB_WORKSPACE/release/BUILD_INFO.txt"
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: atom-sukisu-kernel-${{ env.BUILD_TIME }}
+          path: release/

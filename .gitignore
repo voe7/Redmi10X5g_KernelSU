@@ -1,0 +1,22 @@
+# 严禁提交手机备份（含基带 NVRAM/IMEI、原厂镜像、mihomo 节点与密钥）
+backup/
+
+# 本地打包与临时产物
+out/
+dist/
+*.img
+*.img.gz
+Image
+Image.gz
+Image.gz-dtb
+*.zip
+*.tar.gz
+*.rej
+*.orig
+
+# macOS / 编辑器
+.DS_Store
+__pycache__/
+*.pyc
+.vscode/
+.idea/
