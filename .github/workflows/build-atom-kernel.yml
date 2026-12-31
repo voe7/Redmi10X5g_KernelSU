@@ -173,6 +173,8 @@ jobs:
           fi
 
           echo "=== Running susfs_inline_hook_patches.sh ==="
+          # SukiSU-Nova 仅在 Linux 5.10+ 编译 selinux_hide.c；避免上游脚本在 4.14 误注入 ksu_hide_setprocattr
+          sed -i 's/ksu_hide_setprocattr/ksu_hide_setprocattr_skip_on_414/g' /tmp/nongki_patches/Patches/susfs_inline_hook_patches.sh
           bash /tmp/nongki_patches/Patches/susfs_inline_hook_patches.sh
 
       - name: Upload SUSFS conflict files (on reject)
